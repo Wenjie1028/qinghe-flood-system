@@ -1,172 +1,54 @@
-
-"""
-青河流域洪水预报系统
-主程序：新安江模型正向模拟
-"""
-
-from pathlib import Path
 import pandas as pd
+import numpy as np
 import matplotlib.pyplot as plt
+from xaj_model import load_params, simulate, dc_coefficient, rmse
+import os
 
-from xaj_model import (
-    load_params,
-    simulate,
-    dc_coefficient,
-    rmse
-)
+plt.rcParams['font.sans-serif'] = ['SimHei']
+plt.rcParams['axes.unicode_minus'] = False
 
-BASE_DIR = Path(__file__).resolve().parent
-RESULT_DIR = BASE_DIR / "results"
-PARAM_FILE = BASE_DIR / "params_initial.csv"
-
-RESULT_DIR.mkdir(exist_ok=True)
-
-# 初始参数
-params = load_params(str(PARAM_FILE))
-
-# 四场洪水对应的初始状态
-# 先读取老师提供的洪水索引，后续从中提取准确状态
-index_df = pd.read_csv(
-    BASE_DIR / "events_index.csv",
-    encoding="utf-8-sig"
-)
-
-
-
-def get_initial_state(event_number):
-    """根据洪水场次读取对应的初始状态"""
-
-    event_name = f"event{event_number}"
-
-    # 根据场次编号查找对应记录
-    matched = index_df[
-        index_df["场次编号"] == event_name
-    ]
-
-    if len(matched) != 1:
-        raise ValueError(
-            f"无法唯一找到 {event_name} 的初始状态"
-        )
-
-    row = matched.iloc[0]
-
-    # 中文数据列名与模型状态变量的对应关系
-    state_mapping = {
-        "WU": "初始WU(mm)",
-        "WL": "初始WL(mm)",
-        "WD": "初始WD(mm)",
-        "S": "初始S(mm)",
-        "QS": "初始QS(m³/s)",
-        "QI": "初始QI(m³/s)",
-        "QG": "初始QG(m³/s)"
-    }
-
-    state0 = {
-        key: float(row[column])
-        for key, column in state_mapping.items()
-    }
-
-    return state0
-
-
-
-def run_event(event_number):
-    """运行单场洪水模拟"""
-
-    print(f"\n开始模拟 event{event_number}")
-
-    data = pd.read_csv(
-        RESULT_DIR / f"event{event_number}_processed.csv",
-        encoding="utf-8-sig"
-    )
-
-    state0 = get_initial_state(event_number)
-
-    result = simulate(
-        data["面雨量P(mm)"],
-        data["蒸发皿EM(mm)"],
-        params,
-        state0
-    )
-
-    observed = data["实测流量Q(m3/s)"]
-    simulated = result["Q"]
-
-    dc = dc_coefficient(observed, simulated)
-    error = rmse(observed, simulated)
-
-    print(f"DC  = {dc:.4f}")
-    print(f"RMSE = {error:.4f}")
-
-    # 保存模拟流量
-    output = data.copy()
-    output["模拟流量Q(m3/s)"] = simulated
-
-    output.to_csv(
-        RESULT_DIR / f"event{event_number}_simulation.csv",
-        index=False,
-        encoding="utf-8-sig"
-    )
-
-    # 绘制洪水过程线
+def run_event(event_name, prm):
+    file_path = f"results/{event_name}_processed.csv"
+    if not os.path.exists(file_path):
+        return None
+    df = pd.read_csv(file_path, encoding='utf-8-sig')
+    P = df[[c for c in df.columns if '面雨量' in c][0]].values
+    EM = df[[c for c in df.columns if '蒸发' in c][0]].values
+    Q_obs = df[[c for c in df.columns if '实测流量' in c][0]].values
+    
+    state0 = {"WU": 20.0, "WL": 1.8, "WD": 0.0, "S": 25.0, "QS": 0.5, "QI": 3.0, "QG": 6.0}
+    
+    res = simulate(P, EM, prm, state0)
+    Q_sim = res['Q']
+    
+    dc = dc_coefficient(Q_obs, Q_sim)
+    rmse_val = rmse(Q_obs, Q_sim)
+    
+    # 画图
     plt.figure(figsize=(10, 5))
-
-    plt.plot(
-        range(len(observed)),
-        observed,
-        label="Observed",
-        marker="o"
-    )
-
-    plt.plot(
-        range(len(simulated)),
-        simulated,
-        label="Simulated",
-        marker="."
-    )
-
-    plt.xlabel("Time Step (6h)")
-    plt.ylabel("Discharge (m3/s)")
-    plt.title(f"Flood Event {event_number}")
+    plt.plot(Q_obs, label='Observed')
+    plt.plot(Q_sim, label='Simulated', linestyle='--')
+    plt.title(f'{event_name} Calibrated')
     plt.legend()
-    plt.grid(alpha=0.3)
-
-    plt.tight_layout()
-
-    plt.savefig(
-        RESULT_DIR / f"event{event_number}_hydrograph.png",
-        dpi=300
-    )
-
+    plt.savefig(f"results/{event_name}_calibrated.png")
     plt.close()
-
-    return {
-        "event": f"event{event_number}",
-        "DC": dc,
-        "RMSE": error
-    }
-
+    
+    return {"event": event_name, "DC": dc, "RMSE": rmse_val}
 
 def main():
-
+    prm = load_params('params_initial.csv') # 如果你有一期最终率定的csv，这里改路径
+    events = ['event1', 'event2', 'event3', 'event4']
     metrics = []
-
-    for i in range(1, 5):
-        metrics.append(run_event(i))
-
-    metrics_df = pd.DataFrame(metrics)
-
-    metrics_df.to_csv(
-        RESULT_DIR / "initial_metrics.csv",
-        index=False,
-        encoding="utf-8-sig"
-    )
-
+    for ev in events:
+        print(f"开始模拟 {ev}")
+        m = run_event(ev, prm)
+        if m: metrics.append(m)
+        
+    df_m = pd.DataFrame(metrics)
     print("\n初始参数模拟评价结果：")
-    print(metrics_df.to_string(index=False))
-
-    print("\n模拟完成！")
-
+    print(df_m)
+    df_m.to_csv("results/initial_metrics.csv", index=False)
+    print("模拟完成！")
 
 if __name__ == "__main__":
     main()
